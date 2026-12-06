@@ -49,12 +49,35 @@ class CodexImplementation {
         throw new IOException("Missing required local executable: " + name);
     }
 
-    private static void generateDiff(Rookery.Plan plan, Path output) throws IOException, InterruptedException {
+    static Path installedBridge() throws IOException {
         requireExecutable("codex");
         requireExecutable("claude");
         String configuredBridge = System.getenv("CODEX_ACP_CLI_PATH");
-        Path bridge = requireExecutable(configuredBridge == null || configuredBridge.isBlank()
+        return requireExecutable(configuredBridge == null || configuredBridge.isBlank()
                 ? "codex-acp" : configuredBridge);
+    }
+
+    static void edit(Path workspace, Path bridge, String instruction) {
+        var settings = Map.<String, Object>of(
+                "spring.ai.acp.harness.workspace", workspace.toString(),
+                "spring.ai.acp.harness.runtime", "codex",
+                "spring.ai.acp.harness.mode", "agent",
+                "spring.ai.acp.harness.on-unsupported", "fail",
+                "spring.ai.acp.harness.permissions.policy", "deny",
+                "spring.ai.acp.harness.timeout", "3m",
+                "spring.ai.acp.harness.runtimes.codex.command", bridge.toString());
+        try (var context = new SpringApplicationBuilder(CodexImplementation.class)
+                .web(WebApplicationType.NONE).properties(settings).run()) {
+            var client = context.getBean(AcpHarnessClient.class);
+            var result = client.prompt(instruction).call();
+            if (result.completion().reason() != AcpSchema.StopReason.END_TURN) {
+                throw new IllegalStateException("Codex turn stopped: " + result.completion().reason());
+            }
+        }
+    }
+
+    private static void generateDiff(Rookery.Plan plan, Path output) throws IOException, InterruptedException {
+        Path bridge = installedBridge();
         Path root = Files.createTempDirectory("rookery-codex-").toRealPath();
         try {
             Path workspace = Files.createDirectory(root.resolve("workspace"));
@@ -65,23 +88,8 @@ class CodexImplementation {
             if (new ProcessBuilder("git", "init", "--quiet").directory(workspace.toFile()).start().waitFor() != 0) {
                 throw new IOException("Could not initialize disposable Git workspace");
             }
-            var settings = Map.<String, Object>of(
-                    "spring.ai.acp.harness.workspace", workspace.toString(),
-                    "spring.ai.acp.harness.runtime", "codex",
-                    "spring.ai.acp.harness.mode", "agent",
-                    "spring.ai.acp.harness.on-unsupported", "fail",
-                    "spring.ai.acp.harness.permissions.policy", "deny",
-                    "spring.ai.acp.harness.timeout", "3m",
-                    "spring.ai.acp.harness.runtimes.codex.command", bridge.toString());
-            try (var context = new SpringApplicationBuilder(CodexImplementation.class)
-                    .web(WebApplicationType.NONE).properties(settings).run()) {
-                var client = context.getBean(AcpHarnessClient.class);
-                var result = client.prompt("Edit first_line.py in this workspace. " + plan.criterion()
-                        + ". Change only that file. Leave it uncommitted.").call();
-                if (result.completion().reason() != AcpSchema.StopReason.END_TURN) {
-                    throw new IllegalStateException("Codex turn stopped: " + result.completion().reason());
-                }
-            }
+            edit(workspace, bridge, "Edit first_line.py in this workspace. " + plan.criterion()
+                    + ". Change only that file. Leave it uncommitted.");
             Path source = workspace.resolve("first_line.py");
             if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS) || Files.size(source) > 65536) {
                 throw new IOException("Expected a regular first_line.py under 64 KiB");

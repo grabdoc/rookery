@@ -1,0 +1,50 @@
+name: Rookery
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number (leave blank to scan)
+        required: false
+  schedule:
+    - cron: '17 * * * *'
+jobs:
+  intake:
+    if: github.event_name != 'issues' || github.event.label.name == 'rookery-ready'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      issues: ${{ steps.scan.outputs.issues }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: grabdoc/rookery
+          ref: ROOKERY_COMMIT
+          persist-credentials: false
+      - id: scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+        run: |
+          args=()
+          if [[ -n "$ISSUE" ]]; then args+=(--issue "$ISSUE"); fi
+          python3 scripts/issue-worker.py scan "$GITHUB_REPOSITORY" "${args[@]}"
+  work:
+    needs: intake
+    if: needs.intake.outputs.issues != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        issue: ${{ fromJSON(needs.intake.outputs.issues) }}
+    permissions:
+      contents: write
+      issues: read
+      pull-requests: write
+    uses: grabdoc/rookery/.github/workflows/issue-worker.yml@ROOKERY_COMMIT
+    with:
+      issue: ${{ matrix.issue }}
+      rookery-ref: ROOKERY_COMMIT

@@ -27,6 +27,20 @@ public final class Rookery {
     private static final Issue FIXTURE = new Issue("Return an empty first line for empty input and preserve ordinary lines");
 
     public static void main(String[] args) {
+        if (args.length == 3 && args[0].equals("implement-issue")) {
+            try {
+                Path workspace = Path.of(args[1]).toRealPath();
+                Plan plan = new Plan(Files.readString(Path.of(args[2])));
+                CodexImplementation.edit(workspace, CodexImplementation.installedBridge(),
+                        "Implement the following GitHub issue in the existing checkout. Leave the edits in the "
+                        + "working tree. Do not commit, publish, or change CI or Rookery configuration.\n\n"
+                        + plan.criterion());
+            } catch (Exception failure) {
+                System.err.println("Issue implementation failed: " + failure.getMessage());
+                System.exit(1);
+            }
+            return;
+        }
         boolean generate = args.length == 2 && args[0].equals("codex-patch");
         boolean verifyDiff = args.length == 2 && args[0].equals("verify-patch");
         if (!generate && !verifyDiff && (args.length != 1 || !List.of("fixture", "malformed-fixture").contains(args[0]))) {

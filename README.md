@@ -35,3 +35,21 @@ java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch e
 ```
 
 Choose a fresh output filename for each attempt. The verifier reports the regression exit codes before and after the edit.
+
+## Run one issue on your laptop
+
+From a committed Rookery checkout, set `JAVA_HOME` to the JDK in `.java-version`, authenticate GitHub CLI, and configure the local clients and ACP bridge as above. The target repository needs an executable `.rookery/verify` and a maintainer-applied `rookery-ready` label on the issue.
+
+```sh
+./rookery run --repo OWNER/REPO --issue 3
+```
+
+The command builds the committed engine in a temporary worktree. It edits, verifies, and publishes from separate target worktrees pinned to the same base commit. A passing run opens a draft PR. Repeating the command for the labeled issue prints the existing PR link before starting a build. The command exits after one issue; it does not install a background process.
+
+## Work from a labeled issue
+
+Install the [caller workflow](examples/rookery.yml) as `.github/workflows/rookery.yml` in a target repository. Replace each `ROOKERY_COMMIT` with the same full Rookery commit SHA. Give that repository access to a dedicated self-hosted runner labeled `rookery` with the live prerequisites above. Enable **Allow GitHub Actions to create and approve pull requests** in the target repository's Actions settings. The worker opens draft PRs.
+
+Commit an executable `.rookery/verify` script on the target's default branch. It runs from the patched checkout on a fresh Ubuntu runner and must return zero for publication. Create the `rookery-ready` label and have a maintainer with write access apply it to an issue describing the expected behavior. The workflow also supports manual dispatch and an hourly scan for missed issues.
+
+Rookery checks the latest label grant and the current issue content again before publishing. Runs for an issue share a concurrency group and branch name. Replaying an issue that already has a Rookery PR skips it. Run implementation only on a dedicated machine approved to execute work from the selected repository.
