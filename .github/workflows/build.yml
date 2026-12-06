@@ -38,3 +38,5 @@ jobs:
           PATH="$RUNNER_TEMP/fixture-bin:$PATH" "$java_cmd" -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff"
       - name: Verify the generated diff
         run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch "$RUNNER_TEMP/edit.diff"
+      - name: Recover across branch push and PR creation
+        run: python3 tests/test_watch_recovery.py
