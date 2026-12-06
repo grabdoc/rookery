@@ -9,6 +9,7 @@ import java.util.List;
 import org.springframework.ai.agent.graph.GraphAgent;
 import org.springframework.ai.agent.graph.builtins.AgentNodes;
 import org.springframework.ai.graph.Graph;
+import org.springframework.ai.graph.Node;
 
 public final class Rookery {
     record Issue(String requirement) {}
@@ -23,13 +24,22 @@ public final class Rookery {
     record Verification(Patch patch, int baselineExit, int patchedExit) {}
     record Review(boolean approved, String summary) {}
 
+    private static final Issue FIXTURE = new Issue("Return an empty first line for empty input and preserve ordinary lines");
+
     public static void main(String[] args) {
-        if (args.length != 1 || !List.of("fixture", "malformed-fixture").contains(args[0])) {
-            System.err.println("Usage: rookery fixture | malformed-fixture");
+        boolean generate = args.length == 2 && args[0].equals("codex-patch");
+        boolean verifyDiff = args.length == 2 && args[0].equals("verify-patch");
+        if (!generate && !verifyDiff && (args.length != 1 || !List.of("fixture", "malformed-fixture").contains(args[0]))) {
+            System.err.println("Usage: rookery fixture | malformed-fixture | codex-patch FILE | verify-patch FILE");
             System.exit(2);
         }
         try {
-            Review review = runFixture(args[0].equals("malformed-fixture"));
+            if (generate) {
+                generatePatch(Path.of(args[1]));
+                return;
+            }
+            Review review = verifyDiff ? reviewPatch(readDiff(Path.of(args[1])))
+                    : runFixture(args[0].equals("malformed-fixture"));
             System.out.println(review.summary());
             if (!review.approved()) {
                 System.exit(1);
@@ -44,27 +54,80 @@ public final class Rookery {
         }
     }
 
-    static Review runFixture(boolean malformed) {
-        var planner = AgentNodes.builder("planner").inputType(Issue.class).outputType(Plan.class)
+    private static Node<Issue, Plan> planner() {
+        return AgentNodes.builder("planner").inputType(Issue.class).outputType(Plan.class)
                 .action(issue -> new Plan(issue.requirement())).build();
+    }
+
+    private static void generatePatch(Path output) {
+        var plan = planner();
+        var implement = AgentNodes.builder("codex").inputType(Plan.class).outputType(Path.class)
+                .action(input -> CodexImplementation.generate(input, output)).build();
+        var graph = Graph.builder().inputType(Issue.class).outputType(Path.class)
+                .build(g -> g.edge(g.start, plan).edge(plan, implement).edge(implement, g.end));
+        GraphAgent.builder(graph).build().result(FIXTURE).output();
+    }
+
+    static Review runFixture(boolean malformed) {
+        var planner = planner();
         var implementer = AgentNodes.builder("implementer").inputType(Plan.class).outputType(Patch.class)
                 .action(plan -> new Patch(plan, "return text.splitlines()[0]",
                         malformed ? "" : "return text.splitlines()[0] if text else \"\"")).build();
-        var verifier = AgentNodes.builder("verifier").inputType(Patch.class).outputType(Verification.class)
+        var verifier = verifier();
+        var reviewer = reviewer();
+        var graph = Graph.builder().inputType(Issue.class).outputType(Review.class)
+                .build(g -> g.edge(g.start, planner).edge(planner, implementer)
+                        .edge(implementer, verifier).edge(verifier, reviewer).edge(reviewer, g.end));
+        return GraphAgent.builder(graph).build().result(FIXTURE).output();
+    }
+
+    private static Review reviewPatch(Patch patch) {
+        var verifier = verifier();
+        var reviewer = reviewer();
+        var graph = Graph.builder().inputType(Patch.class).outputType(Review.class)
+                .build(g -> g.edge(g.start, verifier).edge(verifier, reviewer).edge(reviewer, g.end));
+        return GraphAgent.builder(graph).build().result(patch).output();
+    }
+
+    private static Node<Patch, Verification> verifier() {
+        return AgentNodes.builder("verifier").inputType(Patch.class).outputType(Verification.class)
                 .action(Rookery::verifyUnchecked).build();
-        var reviewer = AgentNodes.builder("reviewer").inputType(Verification.class).outputType(Review.class)
+    }
+
+    private static Node<Verification, Review> reviewer() {
+        return AgentNodes.builder("reviewer").inputType(Verification.class).outputType(Review.class)
                 .action(evidence -> {
                     boolean approved = evidence.baselineExit() == 1 && evidence.patchedExit() == 0;
                     return new Review(approved, (approved ? "Approved" : "Changes requested") + ": "
                             + evidence.patch().plan().criterion() + " (baseline exit " + evidence.baselineExit()
                             + ", patched exit " + evidence.patchedExit() + ")");
                 }).build();
+    }
 
-        var graph = Graph.builder().inputType(Issue.class).outputType(Review.class)
-                .build(g -> g.edge(g.start, planner).edge(planner, implementer)
-                        .edge(implementer, verifier).edge(verifier, reviewer).edge(reviewer, g.end));
-        return GraphAgent.builder(graph).build()
-                .result(new Issue("Return an empty first line for empty input and preserve ordinary lines")).output();
+    private static Patch readDiff(Path file) throws IOException, InterruptedException {
+        if (!Files.isRegularFile(file) || Files.size(file) > 131072) {
+            throw new IOException("Expected a Codex diff under 128 KiB");
+        }
+        // Apply only the fixture source in a fresh directory. Tests come from the trusted checkout.
+        Path workspace = Files.createTempDirectory("rookery-apply-");
+        Path source = workspace.resolve("first_line.py");
+        try {
+            String before = Files.readString(Path.of("fixtures/first-line/first_line.py"));
+            Files.writeString(source, before);
+            int exit = new ProcessBuilder("git", "apply", "--include=first_line.py", file.toAbsolutePath().toString())
+                    .directory(workspace.toFile()).inheritIO().start().waitFor();
+            if (exit != 0 || !Files.isRegularFile(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Codex diff must apply to first_line.py");
+            }
+            String after = Files.readString(source);
+            if (before.equals(after)) {
+                throw new IOException("Codex diff did not change first_line.py");
+            }
+            return new Patch(new Plan(FIXTURE.requirement()), before, after);
+        } finally {
+            Files.deleteIfExists(source);
+            Files.deleteIfExists(workspace);
+        }
     }
 
     private static Verification verifyUnchecked(Patch patch) {

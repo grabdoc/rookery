@@ -1,0 +1,85 @@
+package dev.rookery;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.Map;
+
+import com.agentclientprotocol.sdk.spec.AcpSchema;
+import org.springaicommunity.acp.harness.client.AcpHarnessClient;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+
+@EnableAutoConfiguration
+class CodexImplementation {
+    static Path generate(Rookery.Plan plan, Path output) {
+        try {
+            generateDiff(plan, output);
+            return output;
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Codex interrupted", failure);
+        }
+    }
+
+    private static void generateDiff(Rookery.Plan plan, Path output) throws IOException, InterruptedException {
+        String key = System.getenv("OPENAI_API_KEY");
+        if (key == null || key.isBlank()) {
+            throw new IllegalArgumentException("Set OPENAI_API_KEY for the live Codex run");
+        }
+        Path root = Files.createTempDirectory("rookery-codex-").toRealPath();
+        try {
+            Path workspace = Files.createDirectory(root.resolve("workspace"));
+            Path original = Files.createDirectory(root.resolve("original"));
+            Path changed = Files.createDirectory(root.resolve("changed"));
+            Files.copy(Path.of("fixtures/first-line/first_line.py"), original.resolve("first_line.py"));
+            Files.copy(original.resolve("first_line.py"), workspace.resolve("first_line.py"));
+            if (new ProcessBuilder("git", "init", "--quiet").directory(workspace.toFile()).start().waitFor() != 0) {
+                throw new IOException("Could not initialize disposable Git workspace");
+            }
+            try (var context = new SpringApplicationBuilder(CodexImplementation.class)
+                    .web(WebApplicationType.NONE).properties(Map.of(
+                            "spring.ai.acp.harness.workspace", workspace.toString(),
+                            "spring.ai.acp.harness.runtime", "codex",
+                            "spring.ai.acp.harness.mode", "agent",
+                            "spring.ai.acp.harness.on-unsupported", "fail",
+                            "spring.ai.acp.harness.permissions.policy", "deny",
+                            "spring.ai.acp.harness.timeout", "3m",
+                            "spring.ai.acp.harness.runtimes.codex.home", root.resolve("home").toString(),
+                            "spring.ai.acp.harness.provider.api-type", "openai",
+                            "spring.ai.acp.harness.provider.api-key", key)).run()) {
+                var client = context.getBean(AcpHarnessClient.class);
+                var result = client.prompt("Edit first_line.py in this workspace. " + plan.criterion()
+                        + ". Change only that file. Leave it uncommitted.").call();
+                if (result.completion().reason() != AcpSchema.StopReason.END_TURN) {
+                    throw new IllegalStateException("Codex turn stopped: " + result.completion().reason());
+                }
+            }
+            Path source = workspace.resolve("first_line.py");
+            if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS) || Files.size(source) > 65536) {
+                throw new IOException("Expected a regular first_line.py under 64 KiB");
+            }
+            Files.copy(source, changed.resolve("first_line.py"));
+            Path diff = root.resolve("result.diff");
+            int status = new ProcessBuilder("git", "diff", "--no-index", "--no-prefix", "--no-ext-diff", "--",
+                    "original/first_line.py", "changed/first_line.py")
+                    .directory(root.toFile()).redirectOutput(diff.toFile()).start().waitFor();
+            if (status != 1 || Files.size(diff) == 0) {
+                throw new IOException("Codex produced no usable change to first_line.py");
+            }
+            Files.copy(diff, output);
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.deleteIfExists(path);
+                }
+            }
+        }
+    }
+}

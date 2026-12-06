@@ -23,3 +23,10 @@ jobs:
           java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery malformed-fixture >failure.log 2>&1 || status=$?
           test "$status" -eq 1
           grep -F 'Implementation handoff requires nonblank before and after text' failure.log
+      - name: Exercise the Codex adapter with a scripted ACP peer
+        env:
+          OPENAI_API_KEY: offline-fixture-only
+          SPRING_AI_ACP_HARNESS_RUNTIMES_CODEX_COMMAND: ${{ github.workspace }}/fixtures/acp/scripted-peer.py
+        run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff"
+      - name: Verify the generated diff
+        run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch "$RUNNER_TEMP/edit.diff"
