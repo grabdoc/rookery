@@ -4,7 +4,8 @@ permissions:
   contents: read
 jobs:
   implement:
-    runs-on: ubuntu-24.04
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: [self-hosted, rookery]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -14,13 +15,8 @@ jobs:
         with:
           distribution: temurin
           java-version-file: .java-version
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
       - run: ./mvnw -B -ntp package
       - name: Generate the fixture patch with Codex
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff"
       - uses: actions/upload-artifact@v4
         with:

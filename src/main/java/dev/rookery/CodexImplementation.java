@@ -1,12 +1,13 @@
 package dev.rookery;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Comparator;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.Map;
 
 import com.agentclientprotocol.sdk.spec.AcpSchema;
@@ -29,8 +30,31 @@ class CodexImplementation {
         }
     }
 
+    private static Path requireExecutable(String name) throws IOException {
+        Path path = Path.of(name);
+        if (path.isAbsolute()) {
+            if (Files.isRegularFile(path) && Files.isExecutable(path)) {
+                return path;
+            }
+        } else if (path.getNameCount() == 1) {
+            var match = Arrays.stream(System.getenv().getOrDefault("PATH", "").split(File.pathSeparator))
+                    .filter(directory -> !directory.isBlank())
+                    .map(directory -> Path.of(directory).resolve(name).toAbsolutePath())
+                    .filter(candidate -> Files.isRegularFile(candidate) && Files.isExecutable(candidate))
+                    .findFirst();
+            if (match.isPresent()) {
+                return match.get();
+            }
+        }
+        throw new IOException("Missing required local executable: " + name);
+    }
+
     private static void generateDiff(Rookery.Plan plan, Path output) throws IOException, InterruptedException {
-        String key = System.getenv("OPENAI_API_KEY");
+        requireExecutable("codex");
+        requireExecutable("claude");
+        String configuredBridge = System.getenv("CODEX_ACP_CLI_PATH");
+        Path bridge = requireExecutable(configuredBridge == null || configuredBridge.isBlank()
+                ? "codex-acp" : configuredBridge);
         Path root = Files.createTempDirectory("rookery-codex-").toRealPath();
         try {
             Path workspace = Files.createDirectory(root.resolve("workspace"));
@@ -41,18 +65,14 @@ class CodexImplementation {
             if (new ProcessBuilder("git", "init", "--quiet").directory(workspace.toFile()).start().waitFor() != 0) {
                 throw new IOException("Could not initialize disposable Git workspace");
             }
-            var settings = new HashMap<String, Object>(Map.of(
+            var settings = Map.<String, Object>of(
                     "spring.ai.acp.harness.workspace", workspace.toString(),
                     "spring.ai.acp.harness.runtime", "codex",
                     "spring.ai.acp.harness.mode", "agent",
                     "spring.ai.acp.harness.on-unsupported", "fail",
                     "spring.ai.acp.harness.permissions.policy", "deny",
-                    "spring.ai.acp.harness.timeout", "3m"));
-            if (key != null && !key.isBlank()) {
-                settings.put("spring.ai.acp.harness.runtimes.codex.home", root.resolve("home").toString());
-                settings.put("spring.ai.acp.harness.provider.api-type", "openai");
-                settings.put("spring.ai.acp.harness.provider.api-key", key);
-            }
+                    "spring.ai.acp.harness.timeout", "3m",
+                    "spring.ai.acp.harness.runtimes.codex.command", bridge.toString());
             try (var context = new SpringApplicationBuilder(CodexImplementation.class)
                     .web(WebApplicationType.NONE).properties(settings).run()) {
                 var client = context.getBean(AcpHarnessClient.class);

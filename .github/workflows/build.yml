@@ -25,12 +25,16 @@ jobs:
           grep -F 'Implementation handoff requires nonblank before and after text' failure.log
       - name: Exercise the Codex adapter with a scripted ACP peer
         env:
-          OPENAI_API_KEY: offline-fixture-only
-          SPRING_AI_ACP_HARNESS_RUNTIMES_CODEX_COMMAND: ${{ github.workspace }}/fixtures/acp/scripted-peer.py
-        run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff"
+          CODEX_ACP_CLI_PATH: ${{ github.workspace }}/fixtures/acp/scripted-peer.py
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixture-bin"
+          java_cmd=$(command -v java)
+          if PATH="$RUNNER_TEMP/fixture-bin" "$java_cmd" -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff" >missing.log 2>&1; then exit 1; fi
+          grep -F 'Missing required local executable: codex' missing.log
+          ln -s /usr/bin/false "$RUNNER_TEMP/fixture-bin/codex"
+          if PATH="$RUNNER_TEMP/fixture-bin" "$java_cmd" -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff" >missing.log 2>&1; then exit 1; fi
+          grep -F 'Missing required local executable: claude' missing.log
+          ln -s /usr/bin/false "$RUNNER_TEMP/fixture-bin/claude"
+          PATH="$RUNNER_TEMP/fixture-bin:$PATH" "$java_cmd" -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff"
       - name: Verify the generated diff
         run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch "$RUNNER_TEMP/edit.diff"
-      - name: Exercise existing-login mode with the scripted ACP peer
-        env:
-          SPRING_AI_ACP_HARNESS_RUNTIMES_CODEX_COMMAND: ${{ github.workspace }}/fixtures/acp/scripted-peer.py
-        run: env -u OPENAI_API_KEY java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/login-edit.diff"

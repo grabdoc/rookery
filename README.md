@@ -21,15 +21,17 @@ Use `malformed-fixture` in place of `fixture` to exercise a rejected implementat
 
 ## Run the live Codex fixture
 
-A maintainer can run **Actions → Live Codex fixture → Run workflow** once the workflow is on the default branch. Configure the repository Actions secret `OPENAI_API_KEY` first. The implementation job uses the Spring AI Community ACP Harness Client 0.8.1 and its pinned Codex ACP adapter 2.13.0. The turn has a three-minute timeout. Cancelling the workflow stops the runner jobs.
+Live engineering work runs on a machine with both the Codex CLI (`codex`) and Claude Code CLI (`claude`) on the runner account’s PATH. The current implementation role uses Codex. Claude Code execution is planned.
 
-Codex receives the first-line plan in a temporary Git workspace. The job uploads the diff for `first_line.py`. A second runner applies the diff to the original fixture and executes the project's checks without the model credential. Both jobs have read-only repository permissions. PR checks exercise the same Java adapter with a scripted ACP peer.
+Install the Codex ACP bridge (`@agentclientprotocol/codex-acp`, tested with 2.13.0) on that machine. Put `codex-acp` on PATH or set `CODEX_ACP_CLI_PATH` to its absolute executable path. Rookery checks the three executables before creating a workspace. Sign in to Codex as the runner account and check with `codex login status`.
 
-To run the live fixture locally, use Java 25, Python 3, Git and Node.js with npx. From the repository root, after building, use the existing Codex login (`codex login status`) with `OPENAI_API_KEY` unset, or supply the key for an isolated API-key session. The harness starts the pinned `codex-acp` package via npx; a preinstalled bridge can be selected with `CODEX_ACP_CLI_PATH`. A GitHub-hosted runner starts with its own credentials environment.
+For GitHub Actions, register the prepared machine as a self-hosted runner with the custom label `rookery`. From the default branch, a maintainer can dispatch **Live Codex fixture**. The Codex job uses that runner’s login. A separate GitHub-hosted job verifies the diff with the trusted fixture tests. PR checks use a scripted ACP peer and test doubles for the CLI installation checks.
+
+For a local run, build from the repository root with the pinned JDK and have Git and Python 3 available.
 
 ```sh
 java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch edit.diff
-env -u OPENAI_API_KEY java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch edit.diff
+java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch edit.diff
 ```
 
 Choose a fresh output filename for each attempt. The verifier reports the regression exit codes before and after the edit.
