@@ -1,0 +1,25 @@
+name: Typed workflow
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version-file: .java-version
+          cache: maven
+      - run: ./mvnw -B -ntp verify
+      - name: Run all four roles
+        run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery fixture
+      - name: Reject a malformed handoff
+        shell: bash
+        run: |
+          status=0
+          java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery malformed-fixture >failure.log 2>&1 || status=$?
+          test "$status" -eq 1
+          grep -F 'Implementation handoff requires nonblank before and after text' failure.log
