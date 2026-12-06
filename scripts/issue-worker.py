@@ -22,10 +22,13 @@ def pages(path):
     return [item for page in api(path, "--paginate", "--slurp") for item in page]
 
 
-def ready(repo, number):
+def ready(repo, number, *, report_pr=False):
     branch = f"rookery/issue-{number}"
     prs = api(f"repos/{repo}/pulls?state=all&head={repo.split('/')[0]}:{branch}")
     if prs:
+        if report_pr:
+            output("pr", prs[0]["html_url"])
+
         print(f"#{number} already has {prs[0]['html_url']}", file=sys.stderr)
         return None
     issue = api(f"repos/{repo}/issues/{number}")
@@ -69,7 +72,7 @@ def main():
                       pages(f"repos/{repo}/issues?labels={LABEL}&state=open&per_page=100") if "pull_request" not in i])
         output("issues", json.dumps([n for n in candidates if ready(repo, n)][:100]))
         return
-    grant = ready(repo, number)
+    grant = ready(repo, number, report_pr=args.command == "claim")
     if not grant:
         output("eligible", "false")
         return
