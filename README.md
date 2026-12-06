@@ -36,6 +36,16 @@ java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch e
 
 Choose a fresh output filename for each attempt. The verifier reports the regression exit codes before and after the edit.
 
+## Run one issue on your laptop
+
+From a committed Rookery checkout, set `JAVA_HOME` to the JDK in `.java-version`, authenticate GitHub CLI, and configure the local clients and ACP bridge as above. The target repository needs an executable `.rookery/verify` and a maintainer-applied `rookery-ready` label on the issue.
+
+```sh
+./rookery run --repo OWNER/REPO --issue 3
+```
+
+The command builds the committed engine in a temporary worktree. It edits, verifies, and publishes from separate target worktrees pinned to the same base commit. A passing run opens a draft PR. Repeating the command for the labeled issue prints the existing PR link before starting a build. The command exits after one issue; it does not install a background process.
+
 ## Work from a labeled issue
 
 Install the [caller workflow](examples/rookery.yml) as `.github/workflows/rookery.yml` in a target repository. Replace each `ROOKERY_COMMIT` with the same full Rookery commit SHA. Give that repository access to a dedicated self-hosted runner labeled `rookery` with the live prerequisites above. Enable **Allow GitHub Actions to create and approve pull requests** in the target repository's Actions settings. The worker opens draft PRs.

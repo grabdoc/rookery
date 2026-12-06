@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Run one authorized GitHub issue using the installed local Rookery engine."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ENGINE = Path(__file__).resolve().parent
+WORKER = ENGINE / "scripts" / "issue-worker.py"
+
+
+def invoke(*args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def run_issue(repo, number):
+    # Keep a stable inode so concurrent invocations for this issue share the lock.
+    locks = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "rookery" / "locks"
+    locks.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (locks / f"{repo.lower().replace('/', '_')}-{number}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(prefix=f"rookery-issue-{number}-") as directory:
+            work(repo, number, Path(directory).resolve())
+
+
+def work(repo, number, root):
+    prompt = root / "issue.txt"
+    claim = invoke(sys.executable, WORKER, "claim", repo, "--issue", str(number), "--prompt", prompt,
+                   capture_output=True, text=True)
+    if claim.stderr:
+        print(claim.stderr.strip(), file=sys.stderr)
+    fields = dict(line.split("=", 1) for line in claim.stdout.splitlines())
+    if fields["eligible"] != "true":
+        if not claim.stderr:
+            print(f"{repo}#{number} is ineligible; check issue state and the maintainer's rookery-ready label.")
+        return
+
+    # Build outside the target checkout. Concurrent runs get independent build output.
+    source = root / "engine"
+    build = root / "engine.git"
+    invoke("git", "clone", "--quiet", "--bare", "--no-local", ENGINE, build)
+    engine_head = subprocess.check_output(["git", "-C", ENGINE, "rev-parse", "HEAD"], text=True).strip()
+    invoke("git", "--git-dir", build, "worktree", "add", "--quiet", "--detach", source, engine_head)
+    invoke(source / "mvnw", "-B", "-ntp", "package", cwd=source)
+
+    store = root / "target.git"
+    invoke("gh", "repo", "clone", repo, store, "--", "--bare", "--single-branch")
+    base = subprocess.check_output(["git", "--git-dir", store, "rev-parse", "HEAD"], text=True).strip()
+
+    def checkout(name):
+        path = root / name
+        invoke("git", "--git-dir", store, "worktree", "add", "--quiet", "--detach", path, base)
+        return path
+
+    edit = checkout("implementation")
+    verify = checkout("verification")
+    publish = checkout("publication")
+    java = Path(os.environ["JAVA_HOME"]) / "bin/java" if os.environ.get("JAVA_HOME") else "java"
+    invoke(java, "-cp", "target/classes:target/dependency/*", "dev.rookery.Rookery",
+           "implement-issue", edit, prompt, cwd=source)
+    invoke("git", "add", "-A", cwd=edit)
+    patch = subprocess.check_output(["git", "diff", "--cached", "--binary", base], cwd=edit)
+    if not patch:
+        sys.exit("The implementation produced an empty patch.")
+    paths = subprocess.check_output(["git", "diff", "--cached", "--no-renames", "--name-only", "-z", base], cwd=edit)
+    if any(p.lower().startswith((b".github/", b".rookery/")) for p in paths.split(b"\0")):
+        sys.exit("The patch changes protected GitHub or Rookery configuration.")
+    invoke("git", "apply", "--index", "-", cwd=verify, input=patch)
+    print(f"Verifying {repo}#{number} against {base}", flush=True)
+    invoke(verify / ".rookery/verify", cwd=verify)
+    invoke("git", "apply", "--index", "-", cwd=publish, input=patch)
+    invoke(sys.executable, WORKER, "publish", repo, "--issue", str(number), "--base", base,
+           "--revision", fields["revision"], "--evidence",
+           f"Local verification passed in a clean worktree based on `{base}`.", cwd=publish)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run", help="implement one labeled issue and open a verified draft PR")
+    run.add_argument("--repo", required=True, metavar="OWNER/REPO")
+    run.add_argument("--issue", required=True, type=int)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo) or args.issue < 1:
+        parser.error("Expected OWNER/REPO and a positive issue number")
+    try:
+        run_issue(args.repo, args.issue)
+    except (OSError, subprocess.CalledProcessError) as failure:
+        sys.exit(f"Rookery run failed: {failure}")
+
+
+if __name__ == "__main__":
+    main()
