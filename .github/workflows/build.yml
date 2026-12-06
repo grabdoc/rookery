@@ -23,3 +23,18 @@ jobs:
           java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery malformed-fixture >failure.log 2>&1 || status=$?
           test "$status" -eq 1
           grep -F 'Implementation handoff requires nonblank before and after text' failure.log
+      - name: Exercise the Codex adapter with a scripted ACP peer
+        env:
+          CODEX_ACP_CLI_PATH: ${{ github.workspace }}/fixtures/acp/scripted-peer.py
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixture-bin"
+          java_cmd=$(command -v java)
+          if PATH="$RUNNER_TEMP/fixture-bin" "$java_cmd" -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff" >missing.log 2>&1; then exit 1; fi
+          grep -F 'Missing required local executable: codex' missing.log
+          ln -s /usr/bin/false "$RUNNER_TEMP/fixture-bin/codex"
+          if PATH="$RUNNER_TEMP/fixture-bin" "$java_cmd" -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff" >missing.log 2>&1; then exit 1; fi
+          grep -F 'Missing required local executable: claude' missing.log
+          ln -s /usr/bin/false "$RUNNER_TEMP/fixture-bin/claude"
+          PATH="$RUNNER_TEMP/fixture-bin:$PATH" "$java_cmd" -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff"
+      - name: Verify the generated diff
+        run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch "$RUNNER_TEMP/edit.diff"
