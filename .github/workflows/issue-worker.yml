@@ -1,0 +1,135 @@
+name: Rookery issue worker
+on:
+  workflow_call:
+    inputs:
+      issue:
+        type: number
+        required: true
+      rookery-ref:
+        type: string
+        required: true
+concurrency:
+  group: rookery-issue-${{ inputs.issue }}
+  cancel-in-progress: false
+jobs:
+  claim:
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: read
+      pull-requests: read
+      contents: read
+    outputs:
+      eligible: ${{ steps.claim.outputs.eligible }}
+      revision: ${{ steps.claim.outputs.revision }}
+      base: ${{ steps.claim.outputs.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: grabdoc/rookery
+          ref: ${{ inputs.rookery-ref }}
+          persist-credentials: false
+      - id: claim
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
+        run: |
+          python3 scripts/issue-worker.py claim "$GITHUB_REPOSITORY" --issue "$ISSUE" --prompt "$RUNNER_TEMP/issue.txt"
+          branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
+          base=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits" -f sha="$branch" -F per_page=1 --jq '.[0].sha')
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - if: steps.claim.outputs.eligible == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-${{ inputs.issue }}-prompt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/issue.txt
+  implement:
+    needs: claim
+    if: needs.claim.outputs.eligible == 'true'
+    runs-on: [self-hosted, rookery]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: grabdoc/rookery
+          ref: ${{ inputs.rookery-ref }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.claim.outputs.base }}
+          path: target-repo
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: issue-${{ inputs.issue }}-prompt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rookery-input
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version-file: engine/.java-version
+      - working-directory: engine
+        run: |
+          ./mvnw -B -ntp package
+          java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery implement-issue "$GITHUB_WORKSPACE/target-repo" "$RUNNER_TEMP/rookery-input/issue.txt"
+      - working-directory: target-repo
+        run: |
+          git add -A
+          git diff --cached --binary "${{ needs.claim.outputs.base }}" > "$RUNNER_TEMP/issue.diff"
+          test -s "$RUNNER_TEMP/issue.diff"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: issue-${{ inputs.issue }}-diff-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/issue.diff
+  verify:
+    needs: [claim, implement]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.claim.outputs.base }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: issue-${{ inputs.issue }}-diff-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rookery-result
+      - name: Run the repository verification command against the patch
+        run: |
+          cp .rookery/verify "$RUNNER_TEMP/verify"
+          git apply --index "$RUNNER_TEMP/rookery-result/issue.diff"
+          "$RUNNER_TEMP/verify"
+  publish:
+    needs: [claim, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: grabdoc/rookery
+          ref: ${{ inputs.rookery-ref }}
+          persist-credentials: false
+          path: engine
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.claim.outputs.base }}
+          path: target-repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: issue-${{ inputs.issue }}-diff-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rookery-result
+      - working-directory: target-repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
+          BASE: ${{ needs.claim.outputs.base }}
+          REVISION: ${{ needs.claim.outputs.revision }}
+        run: |
+          git apply --index "$RUNNER_TEMP/rookery-result/issue.diff"
+          python3 ../engine/scripts/issue-worker.py publish "$GITHUB_REPOSITORY" --issue "$ISSUE" --base "$BASE" --revision "$REVISION" --evidence "Verification run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

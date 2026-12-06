@@ -35,3 +35,11 @@ java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch e
 ```
 
 Choose a fresh output filename for each attempt. The verifier reports the regression exit codes before and after the edit.
+
+## Work from a labeled issue
+
+Install the [caller workflow](examples/rookery.yml) as `.github/workflows/rookery.yml` in a target repository. Replace each `ROOKERY_COMMIT` with the same full Rookery commit SHA. Give that repository access to a dedicated self-hosted runner labeled `rookery` with the live prerequisites above. Enable **Allow GitHub Actions to create and approve pull requests** in the target repository's Actions settings. The worker opens draft PRs.
+
+Commit an executable `.rookery/verify` script on the target's default branch. It runs from the patched checkout on a fresh Ubuntu runner and must return zero for publication. Create the `rookery-ready` label and have a maintainer with write access apply it to an issue describing the expected behavior. The workflow also supports manual dispatch and an hourly scan for missed issues.
+
+Rookery checks the latest label grant and the current issue content again before publishing. Runs for an issue share a concurrency group and branch name. Replaying an issue that already has a Rookery PR skips it. Run implementation only on a dedicated machine approved to execute work from the selected repository.
