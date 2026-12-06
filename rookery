@@ -30,13 +30,10 @@ def run_issue(repo, number):
 def work(repo, number, root):
     prompt = root / "issue.txt"
     claim = invoke(sys.executable, WORKER, "claim", repo, "--issue", str(number), "--prompt", prompt,
-                   capture_output=True, text=True)
-    if claim.stderr:
-        print(claim.stderr.strip(), file=sys.stderr)
+                   stdout=subprocess.PIPE, text=True)
     fields = dict(line.split("=", 1) for line in claim.stdout.splitlines())
     if fields["eligible"] != "true":
-        if not claim.stderr:
-            print(f"{repo}#{number} is ineligible; check issue state and the maintainer's rookery-ready label.")
+        print(f"No work claimed for {repo}#{number}.")
         return
 
     # Build outside the target checkout. Concurrent runs get independent build output.

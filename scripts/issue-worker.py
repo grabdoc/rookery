@@ -23,6 +23,11 @@ def pages(path):
 
 
 def ready(repo, number):
+    branch = f"rookery/issue-{number}"
+    prs = api(f"repos/{repo}/pulls?state=all&head={repo.split('/')[0]}:{branch}")
+    if prs:
+        print(f"#{number} already has {prs[0]['html_url']}", file=sys.stderr)
+        return None
     issue = api(f"repos/{repo}/issues/{number}")
     if ("pull_request" in issue or issue["state"] != "open"
             or LABEL not in [label["name"] for label in issue["labels"]]):
@@ -35,11 +40,6 @@ def ready(repo, number):
     actor = grants[-1]["actor"]["login"]
     permission = api(f"repos/{repo}/collaborators/{actor}/permission")["permission"]
     if permission not in ("admin", "maintain", "write"):
-        return None
-    branch = f"rookery/issue-{number}"
-    prs = api(f"repos/{repo}/pulls?state=all&head={repo.split('/')[0]}:{branch}")
-    if prs:
-        print(f"#{number} already has {prs[0]['html_url']}", file=sys.stderr)
         return None
     prompt = issue["title"] + "\n\n" + (issue["body"] or "")
     revision = hashlib.sha256(f"{grants[-1]['id']}\n{prompt}".encode()).hexdigest()
