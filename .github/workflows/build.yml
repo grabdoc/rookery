@@ -30,3 +30,7 @@ jobs:
         run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff"
       - name: Verify the generated diff
         run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch "$RUNNER_TEMP/edit.diff"
+      - name: Exercise existing-login mode with the scripted ACP peer
+        env:
+          SPRING_AI_ACP_HARNESS_RUNTIMES_CODEX_COMMAND: ${{ github.workspace }}/fixtures/acp/scripted-peer.py
+        run: env -u OPENAI_API_KEY java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/login-edit.diff"

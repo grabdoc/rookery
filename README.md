@@ -25,7 +25,7 @@ A maintainer can run **Actions → Live Codex fixture → Run workflow** once th
 
 Codex receives the first-line plan in a temporary Git workspace. The job uploads the diff for `first_line.py`. A second runner applies the diff to the original fixture and executes the project's checks without the model credential. Both jobs have read-only repository permissions. PR checks exercise the same Java adapter with a scripted ACP peer.
 
-To run the live fixture locally, use Java 25, Python 3, Git and Node.js with npx. From the repository root, after building and setting `OPENAI_API_KEY` in your environment:
+To run the live fixture locally, use Java 25, Python 3, Git and Node.js with npx. From the repository root, after building, use the existing Codex login (`codex login status`) with `OPENAI_API_KEY` unset, or supply the key for an isolated API-key session. The harness starts the pinned `codex-acp` package via npx; a preinstalled bridge can be selected with `CODEX_ACP_CLI_PATH`. A GitHub-hosted runner starts with its own credentials environment.
 
 ```sh
 java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch edit.diff

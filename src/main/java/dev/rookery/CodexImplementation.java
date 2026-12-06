@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Map;
 
 import com.agentclientprotocol.sdk.spec.AcpSchema;
@@ -30,9 +31,6 @@ class CodexImplementation {
 
     private static void generateDiff(Rookery.Plan plan, Path output) throws IOException, InterruptedException {
         String key = System.getenv("OPENAI_API_KEY");
-        if (key == null || key.isBlank()) {
-            throw new IllegalArgumentException("Set OPENAI_API_KEY for the live Codex run");
-        }
         Path root = Files.createTempDirectory("rookery-codex-").toRealPath();
         try {
             Path workspace = Files.createDirectory(root.resolve("workspace"));
@@ -43,17 +41,20 @@ class CodexImplementation {
             if (new ProcessBuilder("git", "init", "--quiet").directory(workspace.toFile()).start().waitFor() != 0) {
                 throw new IOException("Could not initialize disposable Git workspace");
             }
+            var settings = new HashMap<String, Object>(Map.of(
+                    "spring.ai.acp.harness.workspace", workspace.toString(),
+                    "spring.ai.acp.harness.runtime", "codex",
+                    "spring.ai.acp.harness.mode", "agent",
+                    "spring.ai.acp.harness.on-unsupported", "fail",
+                    "spring.ai.acp.harness.permissions.policy", "deny",
+                    "spring.ai.acp.harness.timeout", "3m"));
+            if (key != null && !key.isBlank()) {
+                settings.put("spring.ai.acp.harness.runtimes.codex.home", root.resolve("home").toString());
+                settings.put("spring.ai.acp.harness.provider.api-type", "openai");
+                settings.put("spring.ai.acp.harness.provider.api-key", key);
+            }
             try (var context = new SpringApplicationBuilder(CodexImplementation.class)
-                    .web(WebApplicationType.NONE).properties(Map.of(
-                            "spring.ai.acp.harness.workspace", workspace.toString(),
-                            "spring.ai.acp.harness.runtime", "codex",
-                            "spring.ai.acp.harness.mode", "agent",
-                            "spring.ai.acp.harness.on-unsupported", "fail",
-                            "spring.ai.acp.harness.permissions.policy", "deny",
-                            "spring.ai.acp.harness.timeout", "3m",
-                            "spring.ai.acp.harness.runtimes.codex.home", root.resolve("home").toString(),
-                            "spring.ai.acp.harness.provider.api-type", "openai",
-                            "spring.ai.acp.harness.provider.api-key", key)).run()) {
+                    .web(WebApplicationType.NONE).properties(settings).run()) {
                 var client = context.getBean(AcpHarnessClient.class);
                 var result = client.prompt("Edit first_line.py in this workspace. " + plan.criterion()
                         + ". Change only that file. Leave it uncommitted.").call();
