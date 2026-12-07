@@ -227,22 +227,27 @@ def maintain(repo, number, source, java, root, ledger):
 
 def merge_gate(repo, number, base, head, revision):
     """Use the ordinary GitHub merge path with an expected head and repository opt-in."""
+    repository = api(f"repos/{repo}")
+    if not repository.get("permissions", {}).get("push"):
+        print(f"Merge blocked for #{number}: repository write permission required", flush=True)
+        return
     # Listing repository variables distinguishes an absent setting from a stale local default.
     settings = api(f"repos/{repo}/actions/variables?per_page=100")["variables"]
-    if not any(v["name"] == "ROOKERY_AUTO_MERGE" and v["value"] == "true" for v in settings):
+    policy = next((v["value"] for v in settings if v["name"] == "ROOKERY_AUTO_MERGE"), None)
+    if policy not in ("true", "labeled"):
         return
     pr = api(f"repos/{repo}/pulls/{number}")
     if pr["state"] != "open" or pr["head"]["sha"] != head or pr["base"]["sha"] != base:
+        return
+    if pr["base"]["ref"] != repository["default_branch"]:
+        return
+    if policy == "labeled" and not any(label["name"] == "rookery-merge" for label in pr["labels"]):
         return
     issue = int(pr["head"]["ref"].split("-")[-1])
     def blocked(reason):
         marker = f"<!-- rookery:merge:{head}:{reason} -->"
         if not any(c["body"].startswith(marker) for c in pages(f"repos/{repo}/issues/{number}/comments?per_page=100")):
             post(repo, number, marker + "\nMerge waiting: " + reason + ".")
-    rights = api(f"repos/{repo}").get("permissions", {})
-    if not rights.get("push"):
-        print(f"Merge blocked for #{number}: repository write permission required", flush=True)
-        return
     live_grant = clarified(repo, issue, grant(repo, issue))
     if not live_grant or live_grant[1] != revision:
         blocked("maintainer authorization required")

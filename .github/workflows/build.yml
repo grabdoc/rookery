@@ -40,3 +40,7 @@ jobs:
         run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery verify-patch "$RUNNER_TEMP/edit.diff"
       - name: Recover across branch push and PR creation
         run: python3 tests/test_watch_recovery.py
+      - name: Check authorization, clarification and merge decisions
+        run: python3 -m unittest discover -s tests -p 'test_policy*.py'
+      - name: Qualify Codex authentication, cancellation and timeout diagnostics
+        run: bash tests/engine-errors.sh
