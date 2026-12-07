@@ -44,3 +44,5 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_policy*.py'
       - name: Qualify Codex authentication, cancellation and timeout diagnostics
         run: bash tests/engine-errors.sh
+      - name: Reject a broken patch in credential-isolated verification
+        run: python3 tests/test_verify_container.py

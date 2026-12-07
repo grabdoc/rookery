@@ -128,6 +128,9 @@ def work(repo, number, root, source, watching):
                     lifecycle.post(repo, number, f"<!-- rookery:question:{revision} -->\n{plan['question']}\n\n"
                                    "A maintainer can reply with `/rookery answer ...` or edit the issue.")
                 return
+            if lifecycle.clarified(repo, number, lifecycle.grant(repo, number)) != (prompt.read_text(), revision):
+                print(f"Authorization changed before implementation for {repo}#{number}.", flush=True)
+                return
             prompt.write_text(prompt.read_text() + "\n\nImplementation plan:\n" + plan["plan"])
             invoke(java_bin(), "-cp", "target/classes:target/dependency/*", "dev.rookery.Rookery",
                    "implement-issue", edit, prompt, cwd=source)

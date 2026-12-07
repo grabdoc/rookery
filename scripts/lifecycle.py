@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import uuid
 
 
 def api(path, *args):
@@ -98,11 +99,16 @@ def verify(workspace):
     # Share only the disposable checkout. The .git worktree pointer has no backing
     # repository in the container. No host home, environment, SSH agent or Docker socket.
     image = os.environ.get("ROOKERY_VERIFY_IMAGE", "python:3.12-alpine")
-    subprocess.run(["docker", "run", "--rm", "--network=none", "--cap-drop=ALL",
-                    "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=2g",
-                    "--user", f"{os.getuid()}:{os.getgid()}", "--read-only", "--tmpfs", "/tmp",
-                    "--mount", f"type=bind,src={workspace},dst=/work", "-w", "/work", image,
-                    "./.rookery/verify"], check=True, timeout=600)
+    name = "rookery-verify-" + uuid.uuid4().hex
+    try:
+        subprocess.run(["docker", "run", "--name", name, "--rm", "--network=none", "--cap-drop=ALL",
+                        "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=2g",
+                        "--user", f"{os.getuid()}:{os.getgid()}", "--read-only", "--tmpfs", "/tmp",
+                        "--mount", f"type=bind,src={workspace},dst=/work", "-w", "/work", image,
+                        "./.rookery/verify"], check=True, timeout=600)
+    except (KeyboardInterrupt, subprocess.TimeoutExpired):
+        subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        raise
 
 
 def git(workspace, *args):
@@ -116,7 +122,11 @@ def pr_feedback(repo, pr, comments, head):
         if c["body"].startswith("/rookery change ") and writer(repo, c["user"]["login"]):
             events.append((f"comment-{c['id']}-{c['updated_at']}", c["body"]))
     reviews = pages(f"repos/{repo}/pulls/{pr}/reviews?per_page=100")
+    decisions = {}
     for review in reviews:
+        if review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            decisions[review["user"]["login"]] = review
+    for review in decisions.values():
         if review["state"] == "CHANGES_REQUESTED" and review["commit_id"] == head and writer(repo, review["user"]["login"]):
             events.append((f"review-{review['id']}", review["body"] or "Address inline review findings."))
             for note in pages(f"repos/{repo}/pulls/{pr}/reviews/{review['id']}/comments?per_page=100"):

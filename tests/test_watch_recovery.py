@@ -85,6 +85,8 @@ class RecoveryTest(unittest.TestCase):
         db = cli.Ledger("example/repo", ROOT)
         with patch.object(cli, "invoke", side_effect=invoke) as commands, \
                 patch.object(cli.lifecycle, "decision", return_value={"plan": "Fix value"}), \
+                patch.object(cli.lifecycle, "grant", return_value=("Fix value", revision)), \
+                patch.object(cli.lifecycle, "clarified", side_effect=lambda repo, number, grant: grant), \
                 patch.object(cli.lifecycle, "verify", side_effect=lambda path: subprocess.run([path / ".rookery/verify"], cwd=path, check=True)):
             with self.assertRaisesRegex(RuntimeError, "after pushing"):
                 cli.run_issue("example/repo", 1, ROOT, watching=True)
