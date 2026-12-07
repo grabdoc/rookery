@@ -58,10 +58,36 @@ class CodexImplementation {
     }
 
     static void edit(Path workspace, Path bridge, String instruction) {
-        turn(workspace, bridge, instruction, "agent");
+        turn(workspace, bridge, instruction, "workspace-write");
     }
 
     static String turn(Path workspace, Path bridge, String instruction, String mode) {
+        try {
+            Path home = Files.createTempDirectory("rookery-engine-home-").toRealPath();
+            try {
+                Path config = Files.createDirectory(home.resolve(".codex"));
+                Path login = Path.of(System.getenv().getOrDefault("CODEX_HOME",
+                        Path.of(System.getProperty("user.home"), ".codex").toString()), "auth.json");
+                if (Files.isRegularFile(login)) {
+                    Files.createSymbolicLink(config.resolve("auth.json"), login.toAbsolutePath());
+                }
+                Files.writeString(config.resolve("config.toml"),
+                        "[features]\napps = false\n[shell_environment_policy]\ninherit = \"core\"\n"
+                        + "[shell_environment_policy.set]\nGIT_ALLOW_PROTOCOL = \"\"\nGIT_TERMINAL_PROMPT = \"0\"\n");
+                Files.createSymbolicLink(home.resolve("bridge"), bridge.toRealPath());
+                Files.createSymbolicLink(home.resolve("codex"), requireExecutable("codex").toRealPath());
+                Files.writeString(home.resolve("tool-path"), System.getenv("PATH"));
+                return isolatedTurn(workspace, instruction, mode, home);
+            } finally {
+                deleteDirectory(home);
+            }
+        } catch (IOException error) {
+            throw new UncheckedIOException("Could not prepare the isolated Codex home", error);
+        }
+    }
+
+    private static String isolatedTurn(Path workspace, String instruction, String mode, Path home)
+            throws IOException {
         var settings = Map.<String, Object>of(
                 "spring.ai.acp.harness.workspace", workspace.toString(),
                 "spring.ai.acp.harness.runtime", "codex",
@@ -69,7 +95,8 @@ class CodexImplementation {
                 "spring.ai.acp.harness.on-unsupported", "fail",
                 "spring.ai.acp.harness.permissions.policy", "deny",
                 "spring.ai.acp.harness.timeout", "3m",
-                "spring.ai.acp.harness.runtimes.codex.command", bridge.toString());
+                "spring.ai.acp.harness.runtimes.codex.command", Path.of("scripts/codex-bridge").toRealPath().toString(),
+                "spring.ai.acp.harness.runtimes.codex.args[0]", home.toString());
         try (var context = new SpringApplicationBuilder(CodexImplementation.class)
                 .web(WebApplicationType.NONE).properties(settings).run()) {
             var client = context.getBean(AcpHarnessClient.class);
@@ -129,10 +156,14 @@ class CodexImplementation {
             }
             Files.copy(diff, output);
         } finally {
-            try (var paths = Files.walk(root)) {
-                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                    Files.deleteIfExists(path);
-                }
+            deleteDirectory(root);
+        }
+    }
+
+    private static void deleteDirectory(Path root) throws IOException {
+        try (var paths = Files.walk(root)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(path);
             }
         }
     }

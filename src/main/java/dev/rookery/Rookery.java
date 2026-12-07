@@ -40,7 +40,7 @@ public final class Rookery {
                                 + "Request changes for actionable defects.";
                 String result = CodexImplementation.turn(workspace, CodexImplementation.installedBridge(),
                         instruction + " Inspect only. Return a single JSON object without markdown.\n\n"
-                                + Files.readString(Path.of(args[2])), "plan");
+                                + Files.readString(Path.of(args[2])), "read-only");
                 Files.writeString(Path.of(args[3]), result);
             } catch (Exception failure) {
                 System.err.println("Coding agent analysis failed: " + failure.getMessage());

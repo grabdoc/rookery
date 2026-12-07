@@ -15,17 +15,19 @@ for line in sys.stdin:
         result = {"protocolVersion": 1, "agentCapabilities": {},
                   "authMethods": [{"id": "api-key", "name": "Fixture key"}]}
     elif method == "session/new":
-        if os.getenv("ROOKERY_FIXTURE_FAILURE") == "auth":
+        if Path(__file__).resolve().parent.name == "auth":
             print(json.dumps({"jsonrpc": "2.0", "id": request["id"],
                               "error": {"code": -32000, "message": "Authentication required: credential-canary"}}), flush=True)
             continue
+        assert not any(os.getenv(key) for key in ("GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "GH_CONFIG_DIR"))
+        assert os.environ.get("GIT_ALLOW_PROTOCOL") == ""
         workspace = Path(request["params"]["cwd"])
-        result = {"sessionId": "fixture", "modes": {"currentModeId": "agent",
-                  "availableModes": [{"id": "agent", "name": "Agent"}]}}
+        result = {"sessionId": "fixture", "modes": {"currentModeId": "workspace-write",
+                  "availableModes": [{"id": "workspace-write", "name": "Agent"}]}}
     elif method in ("authenticate", "session/set_mode"):
         result = {}
     elif method == "session/prompt":
-        failure = os.getenv("ROOKERY_FIXTURE_FAILURE")
+        failure = Path(__file__).resolve().parent.name
         if failure == "timeout":
             time.sleep(30)
         if failure == "cancel":
