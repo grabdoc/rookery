@@ -14,6 +14,9 @@ import time
 ENGINE = Path(__file__).resolve().parent
 WORKER = ENGINE / "scripts" / "issue-worker.py"
 
+sys.path.insert(0, str(ENGINE / "scripts"))
+import lifecycle
+
 
 def invoke(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
@@ -104,6 +107,13 @@ def work(repo, number, root, source, watching):
         db.call("begin", number, revision, base, attempts + 1)
         edit = checkout("implementation")
         verify = checkout("verification")
+        plan = lifecycle.decision(java_bin(), source, "plan-issue", edit, prompt.read_text())
+        if "question" in plan:
+            if lifecycle.clarified(repo, number, lifecycle.grant(repo, number)) == (prompt.read_text(), revision):
+                lifecycle.post(repo, number, f"<!-- rookery:question:{revision} -->\n{plan['question']}\n\n"
+                               "A maintainer can reply with `/rookery answer ...` or edit the issue.")
+            return
+        prompt.write_text(prompt.read_text() + "\n\nImplementation plan:\n" + plan["plan"])
         invoke(java_bin(), "-cp", "target/classes:target/dependency/*", "dev.rookery.Rookery",
                "implement-issue", edit, prompt, cwd=source)
         invoke("git", "add", "-A", cwd=edit)
@@ -115,7 +125,7 @@ def work(repo, number, root, source, watching):
             raise ValueError("The patch changes protected GitHub or Rookery configuration.")
         invoke("git", "apply", "--index", "-", cwd=verify, input=patch)
         print(f"Verifying {repo}#{number} against {base}", flush=True)
-        invoke(verify / ".rookery/verify", cwd=verify)
+        lifecycle.verify(verify)
         db.call("verify", number, revision, data=patch)
     publish = checkout("publication")
     invoke("git", "apply", "--index", "-", cwd=publish, input=patch)
@@ -139,9 +149,17 @@ def watch(repo, interval):
                 for number in dict.fromkeys(pending + issues):
                     try:
                         run_issue(repo, number, source, watching=True)
-                    except (OSError, ValueError, subprocess.CalledProcessError) as failure:
+                    except (OSError, ValueError, subprocess.SubprocessError) as failure:
                         print(f"{repo}#{number}: {failure}", file=sys.stderr, flush=True)
-            except (OSError, ValueError, subprocess.CalledProcessError) as failure:
+                for pr in lifecycle.pages(f"repos/{repo}/pulls?state=open&per_page=100"):
+                    if not pr["head"]["ref"].startswith("rookery/issue-"):
+                        continue
+                    try:
+                        with tempfile.TemporaryDirectory(prefix="rookery-pr-") as directory:
+                            lifecycle.maintain(repo, pr["number"], source, java_bin(), Path(directory).resolve())
+                    except (OSError, ValueError, subprocess.SubprocessError) as failure:
+                        print(f"PR #{pr['number']}: {failure}", file=sys.stderr, flush=True)
+            except (OSError, ValueError, subprocess.SubprocessError) as failure:
                 print(f"Poll failed: {failure}", file=sys.stderr, flush=True)
             time.sleep(interval)
 
@@ -155,6 +173,9 @@ def main():
     watcher = commands.add_parser("watch", help="poll for eligible issues until interrupted")
     watcher.add_argument("--repo", required=True, metavar="OWNER/REPO")
     watcher.add_argument("--interval", type=int, default=60, metavar="SECONDS")
+    review = commands.add_parser("review", help="review the current PR head and address authorized feedback")
+    review.add_argument("--repo", required=True, metavar="OWNER/REPO")
+    review.add_argument("--pr", required=True, type=int)
     args = parser.parse_args()
     if not re.fullmatch(r"[\w-][\w.-]*/[\w-][\w.-]*", args.repo) or getattr(args, "issue", 1) < 1:
         parser.error("Expected OWNER/REPO and a positive issue number")
@@ -163,11 +184,15 @@ def main():
             if args.interval < 1:
                 parser.error("Polling interval must be positive")
             watch(args.repo, args.interval)
+        elif args.command == "review":
+            with tempfile.TemporaryDirectory(prefix="rookery-review-") as directory:
+                root = Path(directory).resolve()
+                lifecycle.maintain(args.repo, args.pr, build_engine(root), java_bin(), root)
         else:
             run_issue(args.repo, args.issue)
     except KeyboardInterrupt:
         return
-    except (OSError, ValueError, subprocess.CalledProcessError) as failure:
+    except (OSError, ValueError, subprocess.SubprocessError) as failure:
         sys.exit(f"Rookery run failed: {failure}")
 
 

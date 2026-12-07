@@ -27,6 +27,27 @@ public final class Rookery {
     private static final Issue FIXTURE = new Issue("Return an empty first line for empty input and preserve ordinary lines");
 
     public static void main(String[] args) {
+        if (args.length == 4 && (args[0].equals("plan-issue") || args[0].equals("review-commit"))) {
+            try {
+                Path workspace = Path.of(args[1]).toRealPath();
+                String instruction = args[0].equals("plan-issue")
+                        ? "Inspect the repository and issue. If a consequential product decision is missing, "
+                                + "return JSON with one nonempty string field question. Otherwise return JSON with "
+                                + "one string field plan describing the change and observable acceptance criteria."
+                        : "Independently review the actual git diff against the requirements supplied below. "
+                                + "Identify correctness, compatibility or missing coverage with file-specific findings. "
+                                + "Return JSON with boolean approved and a nonempty string findings. "
+                                + "Request changes for actionable defects.";
+                String result = CodexImplementation.turn(workspace, CodexImplementation.installedBridge(),
+                        instruction + " Inspect only. Return a single JSON object without markdown.\n\n"
+                                + Files.readString(Path.of(args[2])), "plan");
+                Files.writeString(Path.of(args[3]), result);
+            } catch (Exception failure) {
+                System.err.println("Coding agent analysis failed: " + failure.getMessage());
+                System.exit(1);
+            }
+            return;
+        }
         if (args.length == 3 && args[0].equals("implement-issue")) {
             try {
                 Path workspace = Path.of(args[1]).toRealPath();

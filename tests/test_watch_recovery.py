@@ -67,6 +67,7 @@ class RecoveryTest(unittest.TestCase):
                 return
             if args[:2] == (sys.executable, cli.WORKER):
                 if args[2] == "claim":
+                    Path(args[-1]).write_text("Fix value")
                     output = f"pr={url}\neligible=false" if pr else f"revision={revision}\neligible=true"
                     return subprocess.CompletedProcess(args, 0, output)
                 calls.append("publish")
@@ -78,7 +79,9 @@ class RecoveryTest(unittest.TestCase):
             return real_invoke(*args, **kwargs)
 
         db = cli.Ledger("example/repo", ROOT)
-        with patch.object(cli, "invoke", side_effect=invoke) as commands:
+        with patch.object(cli, "invoke", side_effect=invoke) as commands, \
+                patch.object(cli.lifecycle, "decision", return_value={"plan": "Fix value"}), \
+                patch.object(cli.lifecycle, "verify", side_effect=lambda path: subprocess.run([path / ".rookery/verify"], cwd=path, check=True)):
             with self.assertRaisesRegex(RuntimeError, "after pushing"):
                 cli.run_issue("example/repo", 1, ROOT, watching=True)
             pushed = git("rev-parse", "refs/heads/rookery/issue-1")
