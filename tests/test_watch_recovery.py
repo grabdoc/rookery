@@ -31,7 +31,11 @@ class RecoveryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_STATE_HOME=tmp, XDG_CACHE_HOME=tmp):
             self.exercise(Path(tmp))
 
-    def exercise(self, root):
+    def test_clean_machine_recovers_pushed_branch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_STATE_HOME=tmp, XDG_CACHE_HOME=tmp):
+            self.exercise(Path(tmp), fresh=True)
+
+    def exercise(self, root, fresh=False):
         repository = root / "repository"
         subprocess.run(["git", "init", "-q", repository], check=True)
         verify = repository / ".rookery/verify"
@@ -67,6 +71,7 @@ class RecoveryTest(unittest.TestCase):
                 return
             if args[:2] == (sys.executable, cli.WORKER):
                 if args[2] == "claim":
+                    Path(args[-1]).write_text("Fix value")
                     output = f"pr={url}\neligible=false" if pr else f"revision={revision}\neligible=true"
                     return subprocess.CompletedProcess(args, 0, output)
                 calls.append("publish")
@@ -78,16 +83,23 @@ class RecoveryTest(unittest.TestCase):
             return real_invoke(*args, **kwargs)
 
         db = cli.Ledger("example/repo", ROOT)
-        with patch.object(cli, "invoke", side_effect=invoke) as commands:
+        with patch.object(cli, "invoke", side_effect=invoke) as commands, \
+                patch.object(cli.lifecycle, "decision", return_value={"plan": "Fix value"}), \
+                patch.object(cli.lifecycle, "grant", return_value=("Fix value", revision)), \
+                patch.object(cli.lifecycle, "clarified", side_effect=lambda repo, number, grant: grant), \
+                patch.object(cli.lifecycle, "verify", side_effect=lambda path: subprocess.run([path / ".rookery/verify"], cwd=path, check=True)):
             with self.assertRaisesRegex(RuntimeError, "after pushing"):
                 cli.run_issue("example/repo", 1, ROOT, watching=True)
             pushed = git("rev-parse", "refs/heads/rookery/issue-1")
             self.assertEqual(db.call("pending").strip(), b"1")
+            if fresh:
+                os.environ["XDG_STATE_HOME"] = str(root / "fresh")
+                db = cli.Ledger("example/repo", ROOT)
             with self.assertRaisesRegex(RuntimeError, "after creating"):
                 cli.run_issue("example/repo", 1, ROOT, watching=True)
             cli.run_issue("example/repo", 1, ROOT, watching=True)
             self.assertEqual(db.call("pending"), b"")
-            self.assertIn(b"published 1", db.call("read", 1))
+            self.assertIn(b"published 0" if fresh else b"published 1", db.call("read", 1))
             self.assertEqual(pr, [url])
             self.assertEqual(pushed, git("rev-parse", "refs/heads/rookery/issue-1"))
             self.assertEqual(sum("implement-issue" in call.args for call in commands.call_args_list), 1)

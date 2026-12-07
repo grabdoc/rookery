@@ -54,7 +54,23 @@ The command builds the committed engine in a temporary worktree. It edits, verif
 
 The foreground watcher builds the engine once, polls every 60 seconds, and processes one eligible issue at a time. Use `--interval SECONDS` to change the wait or Ctrl-C to stop. Polls with no eligible issues make no model calls.
 
-Both local commands checkpoint the issue revision, base commit, branch, implementation attempt count, verified binary patch and PR URL in embedded H2 under `$XDG_STATE_HOME/rookery/OWNER/REPO` (default `~/.local/state/rookery/OWNER/REPO`). Restart the watcher with the same state directory to resume. An interrupted implementation is retried up to three times per issue revision. After verification, recovery reuses the stored patch, checks the published branch against its expected parent and tree, and reconciles an existing PR. Editing the issue or reapplying its label authorizes a new revision. Conflicting remote branches are preserved for maintainer inspection.
+Both local commands checkpoint the issue revision, base commit, branch, implementation attempt count, verified binary patch and PR URL in embedded H2 under `$XDG_STATE_HOME/rookery/OWNER/REPO` (default `~/.local/state/rookery/OWNER/REPO`). Restart the watcher with the same state directory to resume. An interrupted implementation is retried up to three times per issue revision. After verification, recovery reuses the stored patch, checks the published branch against its expected parent and tree, and reconciles an existing PR. Editing the issue or reapplying its label authorizes a new revision. On an empty state directory, a pushed branch carrying the current issue revision is independently verified before publication. Conflicting remote branches are preserved for maintainer inspection.
+
+## Planning, review and feedback on the laptop
+
+The planner reads the issue and returns acceptance criteria or a clarification question. Answer in the issue with `/rookery answer YOUR ANSWER` using an account with write access. The watcher skips the unanswered revision and resumes after an authorized answer or an issue edit.
+
+The local worker runs the target's `.rookery/verify` in a Docker container on the laptop. Start Docker and prepare a suitable image (default `python:3.12-alpine`, configurable with `ROOKERY_VERIFY_IMAGE`). Put dependencies in the image beforehand; verification runs offline. Only the disposable worktree is mounted. The container receives no GitHub or model credentials.
+
+The watcher independently reviews open Rookery PRs. For one PR use `./rookery review --repo OWNER/REPO --pr NUMBER`. Review evidence names the tested commit, command, exit code and findings. A changed head triggers new verification and a separate Codex review session. A maintainer may request changes with a GitHub changes-requested review or `/rookery change REQUEST` on the PR. Failed checks and independent review findings can also trigger revisions. Repair commits carry event IDs so replay skips completed work. A repeated failure reaches a blocked state after three attempts.
+
+## Optional merge and removal
+
+By default Rookery opens draft PRs. To opt in, set the GitHub repository Actions variable `ROOKERY_AUTO_MERGE` to `labeled` and label selected PRs `rookery-merge`, or set it to `true` to evaluate all authorized Rookery PRs. The laptop identity needs repository write access and permission to read repository variables. Rookery checks the default branch, current head, independent review, GitHub review decision and check results, marks an eligible draft ready, then re-evaluates GitHub's merge state on a later poll. The merge uses the expected head SHA and ordinary repository rules.
+
+To stop local processing, stop the foreground watcher. Remove the `rookery-ready` label to revoke an issue grant. Remove the merge variable to turn off automatic merging. For uninstall, remove the optional caller workflow from the target, stop local Rookery processes, and archive or delete that repository's H2 directory after deciding whether to retain verified patches and recovery history.
+
+The laptop pilot used Codex CLI 0.174.0, codex-acp 2.13.0, and Spring ACP Harness Client 0.8.1. Existing CLI sign-in supplies credentials. The Codex turn defaults to three minutes. Authentication errors, cancellation and timeout produce distinct diagnostics.
 
 ## Work from a labeled issue
 

@@ -24,6 +24,30 @@ public final class RunLedger {
             }
             int issue = Integer.parseInt(args[2]);
             switch (op) {
+                case "repair" -> {
+                    db.createStatement().execute("""
+                            CREATE TABLE IF NOT EXISTS repairs (
+                                pr INT, batch VARCHAR, attempts INT, PRIMARY KEY(pr,batch))
+                            """);
+                    try (var stmt = db.prepareStatement("""
+                            MERGE INTO repairs KEY(pr,batch) VALUES (?,?,
+                                1 + COALESCE((SELECT attempts FROM repairs WHERE pr=? AND batch=?),0))
+                            """)) {
+                        stmt.setInt(1, issue);
+                        stmt.setString(2, args[3]);
+                        stmt.setInt(3, issue);
+                        stmt.setString(4, args[3]);
+                        stmt.executeUpdate();
+                    }
+                    try (var query = db.prepareStatement("SELECT attempts FROM repairs WHERE pr=? AND batch=?")) {
+                        query.setInt(1, issue);
+                        query.setString(2, args[3]);
+                        try (var row = query.executeQuery()) {
+                            row.next();
+                            System.out.println(row.getInt(1));
+                        }
+                    }
+                }
                 case "read" -> {
                     try (var query = db.prepareStatement("SELECT revision,base_sha,stage,attempts FROM runs WHERE issue=?")) {
                         query.setInt(1, issue);

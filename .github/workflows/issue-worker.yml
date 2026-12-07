@@ -49,6 +49,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,6 +67,17 @@ jobs:
         with:
           name: issue-${{ inputs.issue }}-prompt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/rookery-input
+      - id: recheck
+        working-directory: engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
+        run: python3 scripts/issue-worker.py claim "$GITHUB_REPOSITORY" --issue "$ISSUE" --prompt "$RUNNER_TEMP/rechecked.txt"
+      - name: Confirm the issue still has the same maintainer grant
+        if: steps.recheck.outputs.eligible != 'true' || steps.recheck.outputs.revision != needs.claim.outputs.revision
+        run: |
+          echo "Issue authorization changed while waiting for the runner."
+          exit 1
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

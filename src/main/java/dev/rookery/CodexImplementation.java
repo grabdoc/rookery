@@ -58,10 +58,14 @@ class CodexImplementation {
     }
 
     static void edit(Path workspace, Path bridge, String instruction) {
+        turn(workspace, bridge, instruction, "agent");
+    }
+
+    static String turn(Path workspace, Path bridge, String instruction, String mode) {
         var settings = Map.<String, Object>of(
                 "spring.ai.acp.harness.workspace", workspace.toString(),
                 "spring.ai.acp.harness.runtime", "codex",
-                "spring.ai.acp.harness.mode", "agent",
+                "spring.ai.acp.harness.mode", mode,
                 "spring.ai.acp.harness.on-unsupported", "fail",
                 "spring.ai.acp.harness.permissions.policy", "deny",
                 "spring.ai.acp.harness.timeout", "3m",
@@ -73,6 +77,27 @@ class CodexImplementation {
             if (result.completion().reason() != AcpSchema.StopReason.END_TURN) {
                 throw new IllegalStateException("Codex turn stopped: " + result.completion().reason());
             }
+            return result.content();
+        } catch (RuntimeException failure) {
+            // ACP error bodies are provider-controlled and may contain credentials.
+            String diagnostic = "Codex ACP turn failed; check the installed bridge and local login";
+            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                String detail = (cause.getClass().getName() + " " + cause.getMessage())
+                        .toLowerCase(java.util.Locale.ROOT);
+                if (detail.contains("timeout") || detail.contains("timed out")) {
+                    diagnostic = "Codex ACP turn timed out";
+                    break;
+                }
+                if (detail.contains("cancelled") || detail.contains("canceled")) {
+                    diagnostic = "Codex ACP turn cancelled";
+                    break;
+                }
+                if (detail.contains("auth") || detail.contains("401") || detail.contains("-32000")) {
+                    diagnostic = "Codex authentication required; check codex login status";
+                    break;
+                }
+            }
+            throw new IllegalStateException(diagnostic);
         }
     }
 

@@ -14,6 +14,9 @@ import time
 ENGINE = Path(__file__).resolve().parent
 WORKER = ENGINE / "scripts" / "issue-worker.py"
 
+sys.path.insert(0, str(ENGINE / "scripts"))
+import lifecycle
+
 
 def invoke(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
@@ -101,21 +104,47 @@ def work(repo, number, root, source, watching):
         patch = db.call("patch", number)
         print(f"Resuming verified patch for {repo}#{number}", flush=True)
     else:
-        db.call("begin", number, revision, base, attempts + 1)
-        edit = checkout("implementation")
-        verify = checkout("verification")
-        invoke(java_bin(), "-cp", "target/classes:target/dependency/*", "dev.rookery.Rookery",
-               "implement-issue", edit, prompt, cwd=source)
-        invoke("git", "add", "-A", cwd=edit)
-        patch = subprocess.check_output(["git", "diff", "--cached", "--binary", base], cwd=edit)
+        ref = f"refs/heads/rookery/issue-{number}"
+        remote = lifecycle.git(store, "ls-remote", "origin", ref)
+        if remote:
+            lifecycle.git(store, "fetch", "origin", ref)
+            commit = lifecycle.git(store, "rev-parse", "FETCH_HEAD")
+            parents = lifecycle.git(store, "show", "-s", "--format=%P", commit).split()
+            trailers = lifecycle.git(store, "show", "-s", "--format=%(trailers:key=Rookery-Revision,valueonly)", commit)
+            if trailers != revision or len(parents) != 1:
+                raise ValueError("Existing branch has no matching revision; maintainer inspection required")
+            invoke("git", "--git-dir", store, "merge-base", "--is-ancestor", parents[0], base)
+            base = parents[0]
+            patch = subprocess.check_output(["git", "--git-dir", store, "diff", "--binary", base, commit])
+            paths = subprocess.check_output(["git", "--git-dir", store, "diff", "--no-renames", "--name-only", "-z",
+                                             base, commit]).split(b"\0")
+            db.call("begin", number, revision, base, attempts)
+        else:
+            db.call("begin", number, revision, base, attempts + 1)
+            edit = checkout("implementation")
+            plan = lifecycle.decision(java_bin(), source, "plan-issue", edit, prompt.read_text())
+            if "question" in plan:
+                if lifecycle.clarified(repo, number, lifecycle.grant(repo, number)) == (prompt.read_text(), revision):
+                    lifecycle.post(repo, number, f"<!-- rookery:question:{revision} -->\n{plan['question']}\n\n"
+                                   "A maintainer can reply with `/rookery answer ...` or edit the issue.")
+                return
+            if lifecycle.clarified(repo, number, lifecycle.grant(repo, number)) != (prompt.read_text(), revision):
+                print(f"Authorization changed before implementation for {repo}#{number}.", flush=True)
+                return
+            prompt.write_text(prompt.read_text() + "\n\nImplementation plan:\n" + plan["plan"])
+            invoke(java_bin(), "-cp", "target/classes:target/dependency/*", "dev.rookery.Rookery",
+                   "implement-issue", edit, prompt, cwd=source)
+            invoke("git", "add", "-A", cwd=edit)
+            patch = subprocess.check_output(["git", "diff", "--cached", "--binary", base], cwd=edit)
+            paths = subprocess.check_output(["git", "diff", "--cached", "--no-renames", "--name-only", "-z", base], cwd=edit).split(b"\0")
         if not patch:
             raise ValueError("The implementation produced an empty patch.")
-        paths = subprocess.check_output(["git", "diff", "--cached", "--no-renames", "--name-only", "-z", base], cwd=edit)
-        if any(p.lower().startswith((b".github/", b".rookery/")) for p in paths.split(b"\0")):
+        verify = checkout("verification")
+        if any(p.lower().startswith((b".github/", b".rookery/")) for p in paths):
             raise ValueError("The patch changes protected GitHub or Rookery configuration.")
         invoke("git", "apply", "--index", "-", cwd=verify, input=patch)
         print(f"Verifying {repo}#{number} against {base}", flush=True)
-        invoke(verify / ".rookery/verify", cwd=verify)
+        lifecycle.verify(verify)
         db.call("verify", number, revision, data=patch)
     publish = checkout("publication")
     invoke("git", "apply", "--index", "-", cwd=publish, input=patch)
@@ -125,6 +154,13 @@ def work(repo, number, root, source, watching):
     print(result.stdout.strip(), flush=True)
     if result.stdout.strip().startswith("https://"):
         db.call("published", number, result.stdout.strip())
+
+
+def maintain_pr(repo, number, source, root):
+    db = Ledger(repo, source)
+    with (db.database.parent / f"pr-{number}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lifecycle.maintain(repo, number, source, java_bin(), root, db)
 
 
 def watch(repo, interval):
@@ -139,9 +175,17 @@ def watch(repo, interval):
                 for number in dict.fromkeys(pending + issues):
                     try:
                         run_issue(repo, number, source, watching=True)
-                    except (OSError, ValueError, subprocess.CalledProcessError) as failure:
+                    except (OSError, ValueError, subprocess.SubprocessError) as failure:
                         print(f"{repo}#{number}: {failure}", file=sys.stderr, flush=True)
-            except (OSError, ValueError, subprocess.CalledProcessError) as failure:
+                for pr in lifecycle.pages(f"repos/{repo}/pulls?state=open&per_page=100"):
+                    if not pr["head"]["ref"].startswith("rookery/issue-"):
+                        continue
+                    try:
+                        with tempfile.TemporaryDirectory(prefix="rookery-pr-") as directory:
+                            maintain_pr(repo, pr["number"], source, Path(directory).resolve())
+                    except (OSError, ValueError, subprocess.SubprocessError) as failure:
+                        print(f"PR #{pr['number']}: {failure}", file=sys.stderr, flush=True)
+            except (OSError, ValueError, subprocess.SubprocessError) as failure:
                 print(f"Poll failed: {failure}", file=sys.stderr, flush=True)
             time.sleep(interval)
 
@@ -155,6 +199,9 @@ def main():
     watcher = commands.add_parser("watch", help="poll for eligible issues until interrupted")
     watcher.add_argument("--repo", required=True, metavar="OWNER/REPO")
     watcher.add_argument("--interval", type=int, default=60, metavar="SECONDS")
+    review = commands.add_parser("review", help="review the current PR head and address authorized feedback")
+    review.add_argument("--repo", required=True, metavar="OWNER/REPO")
+    review.add_argument("--pr", required=True, type=int)
     args = parser.parse_args()
     if not re.fullmatch(r"[\w-][\w.-]*/[\w-][\w.-]*", args.repo) or getattr(args, "issue", 1) < 1:
         parser.error("Expected OWNER/REPO and a positive issue number")
@@ -163,11 +210,15 @@ def main():
             if args.interval < 1:
                 parser.error("Polling interval must be positive")
             watch(args.repo, args.interval)
+        elif args.command == "review":
+            with tempfile.TemporaryDirectory(prefix="rookery-review-") as directory:
+                root = Path(directory).resolve()
+                maintain_pr(args.repo, args.pr, build_engine(root), root)
         else:
             run_issue(args.repo, args.issue)
     except KeyboardInterrupt:
         return
-    except (OSError, ValueError, subprocess.CalledProcessError) as failure:
+    except (OSError, ValueError, subprocess.SubprocessError) as failure:
         sys.exit(f"Rookery run failed: {failure}")
 
 

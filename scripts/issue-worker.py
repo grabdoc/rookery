@@ -1,11 +1,13 @@
 """GitHub issue intake and publication for the reusable Rookery workflow."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lifecycle import clarified, grant
 
 LABEL = "rookery-ready"
 
@@ -31,22 +33,7 @@ def ready(repo, number, *, report_pr=False):
 
         print(f"#{number} already has {prs[0]['html_url']}", file=sys.stderr)
         return None
-    issue = api(f"repos/{repo}/issues/{number}")
-    if ("pull_request" in issue or issue["state"] != "open"
-            or LABEL not in [label["name"] for label in issue["labels"]]):
-        return None
-    events = pages(f"repos/{repo}/issues/{number}/events?per_page=100")
-    grants = [event for event in events if event["event"] in ("labeled", "unlabeled")
-              and event["label"]["name"] == LABEL]
-    if not grants or grants[-1]["event"] != "labeled" or not grants[-1]["actor"]:
-        return None
-    actor = grants[-1]["actor"]["login"]
-    permission = api(f"repos/{repo}/collaborators/{actor}/permission")["permission"]
-    if permission not in ("admin", "maintain", "write"):
-        return None
-    prompt = issue["title"] + "\n\n" + (issue["body"] or "")
-    revision = hashlib.sha256(f"{grants[-1]['id']}\n{prompt}".encode()).hexdigest()
-    return prompt, revision
+    return clarified(repo, number, grant(repo, number))
 
 
 def output(name, value):
@@ -101,9 +88,11 @@ def main():
             sys.exit("Existing issue branch differs from the verified change")
     else:
         run("git", "-c", "user.name=Rookery", "-c", "user.email=rookery@users.noreply.github.com",
-            "commit", "-m", f"Implement issue #{number}")
+            "commit", "-m", f"Implement issue #{number}", "-m", f"Rookery-Revision: {revision}")
         run("git", "push", "origin", f"HEAD:{ref}")
-    body = f"Closes #{number}.\n\nVerified with the repository's .rookery/verify command.\n\n{args.evidence}"
+    head = run("git", "rev-parse", "FETCH_HEAD" if existing else "HEAD")
+    summary = run("git", "diff", "--stat", args.base, head)
+    body = f"Closes #{number}.\n\nVerified `{head}` with `.rookery/verify` (exit 0).\n\n```text\n{summary}\n```\n\n{args.evidence}"
     pr = api(f"repos/{repo}/pulls", "-f", f"title=Resolve #{number}: {prompt.splitlines()[0]}",
              "-f", f"body={body}", "-f", f"head={branch}", "-f", f"base={base_branch}", "-F", "draft=true")
     print(pr["html_url"])
