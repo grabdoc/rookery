@@ -35,7 +35,10 @@ for line in sys.stdin:
             continue
         assert "empty" in str(request["params"]["prompt"])
         source = workspace / "first_line.py"
-        source.write_text(source.read_text().replace("text.splitlines()[0]", 'text.splitlines()[0] if text else ""'))
+        if failure == "malformed":
+            source.unlink()
+        else:
+            source.write_text(source.read_text().replace("text.splitlines()[0]", 'text.splitlines()[0] if text else ""'))
         result = {"stopReason": "end_turn"}
     else:
         raise ValueError(f"Unexpected ACP method {method}")
