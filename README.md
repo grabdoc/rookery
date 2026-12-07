@@ -23,7 +23,7 @@ Use `malformed-fixture` in place of `fixture` to exercise a rejected implementat
 
 Live engineering work runs on a machine with both the Codex CLI (`codex`) and Claude Code CLI (`claude`) on the runner account’s PATH. The current implementation role uses Codex. Claude Code execution is planned.
 
-Install the Codex ACP bridge (`@agentclientprotocol/codex-acp`, tested with 2.13.0) on that machine. Put `codex-acp` on PATH or set `CODEX_ACP_CLI_PATH` to its absolute executable path. Rookery checks the three executables before creating a workspace. Sign in to Codex as the runner account and check with `codex login status`.
+For a fresh npm-based installation, pin the qualified versions with `npm install -g @openai/codex@0.174.0 @agentclientprotocol/codex-acp@2.13.0`. Put `codex-acp` on PATH or set `CODEX_ACP_CLI_PATH` to its absolute executable path. Rookery checks the three executables before creating a workspace. Sign in to Codex as the runner account and check with `codex login status`.
 
 For GitHub Actions, register the prepared machine as a self-hosted runner with the custom label `rookery`. From the default branch, a maintainer can dispatch **Live Codex fixture**. The Codex job uses that runner’s login. A separate GitHub-hosted job verifies the diff with the trusted fixture tests. PR checks use a scripted ACP peer and test doubles for the CLI installation checks.
 
@@ -70,7 +70,7 @@ By default Rookery opens draft PRs. To opt in, set the GitHub repository Actions
 
 To stop local processing, stop the foreground watcher. Remove the `rookery-ready` label to revoke an issue grant. Remove the merge variable to turn off automatic merging. For uninstall, remove the optional caller workflow from the target, stop local Rookery processes, and archive or delete that repository's H2 directory after deciding whether to retain verified patches and recovery history.
 
-The laptop pilot used Codex CLI 0.174.0, codex-acp 2.13.0, and Spring ACP Harness Client 0.8.1. Existing CLI sign-in supplies credentials. The Codex turn defaults to three minutes. Authentication errors, cancellation and timeout produce distinct diagnostics.
+The laptop pilot used Codex CLI 0.174.0, codex-acp 2.13.0, and Spring ACP Harness Client 0.8.1. Each ACP turn starts with a fresh home and links the installed Codex file-based login. The launcher supplies the tool path and model login, drops the publisher environment, and disables Git transports. Implementation uses workspace-write mode and denies escalation requests. Planning and review use read-only mode. The signed-in fixture `python3 tests/live_engine_isolation.py` checks the actual engine shell against synthetic publisher credentials and a host-side listener. The Codex turn defaults to three minutes. Authentication errors, cancellation and timeout produce distinct diagnostics.
 
 ## Work from a labeled issue
 

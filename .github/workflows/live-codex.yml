@@ -18,6 +18,8 @@ jobs:
       - run: ./mvnw -B -ntp package
       - name: Generate the fixture patch with Codex
         run: java -cp 'target/classes:target/dependency/*' dev.rookery.Rookery codex-patch "$RUNNER_TEMP/edit.diff"
+      - name: Qualify publisher isolation through the installed ACP client
+        run: python3 tests/live_engine_isolation.py
       - uses: actions/upload-artifact@v4
         with:
           name: codex-fixture-patch
