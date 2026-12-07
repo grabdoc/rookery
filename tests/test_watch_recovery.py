@@ -31,7 +31,11 @@ class RecoveryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_STATE_HOME=tmp, XDG_CACHE_HOME=tmp):
             self.exercise(Path(tmp))
 
-    def exercise(self, root):
+    def test_clean_machine_recovers_pushed_branch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_STATE_HOME=tmp, XDG_CACHE_HOME=tmp):
+            self.exercise(Path(tmp), fresh=True)
+
+    def exercise(self, root, fresh=False):
         repository = root / "repository"
         subprocess.run(["git", "init", "-q", repository], check=True)
         verify = repository / ".rookery/verify"
@@ -86,11 +90,14 @@ class RecoveryTest(unittest.TestCase):
                 cli.run_issue("example/repo", 1, ROOT, watching=True)
             pushed = git("rev-parse", "refs/heads/rookery/issue-1")
             self.assertEqual(db.call("pending").strip(), b"1")
+            if fresh:
+                os.environ["XDG_STATE_HOME"] = str(root / "fresh")
+                db = cli.Ledger("example/repo", ROOT)
             with self.assertRaisesRegex(RuntimeError, "after creating"):
                 cli.run_issue("example/repo", 1, ROOT, watching=True)
             cli.run_issue("example/repo", 1, ROOT, watching=True)
             self.assertEqual(db.call("pending"), b"")
-            self.assertIn(b"published 1", db.call("read", 1))
+            self.assertIn(b"published 0" if fresh else b"published 1", db.call("read", 1))
             self.assertEqual(pr, [url])
             self.assertEqual(pushed, git("rev-parse", "refs/heads/rookery/issue-1"))
             self.assertEqual(sum("implement-issue" in call.args for call in commands.call_args_list), 1)

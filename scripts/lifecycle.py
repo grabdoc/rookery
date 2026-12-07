@@ -43,18 +43,18 @@ def clarified(repo, number, authorization):
         return None
     prompt, revision = authorization
     comments = pages(f"repos/{repo}/issues/{number}/comments?per_page=100")
-    marker = f"<!-- rookery:question:{revision} -->"
-    questions = [c for c in comments if c["body"].startswith(marker) and writer(repo, c["user"]["login"])]
-    if not questions:
-        return authorization
-    question = questions[-1]
-    answers = [c for c in comments if c["id"] > question["id"] and c["body"].startswith("/rookery answer ")
-               and writer(repo, c["user"]["login"])]
-    if not answers:
-        return None
-    answer = answers[-1]
-    prompt += "\n\nClarification:\n" + question["body"][len(marker):].strip() + "\n" + answer["body"]
-    return prompt, hashlib.sha256((revision + prompt).encode()).hexdigest()
+    while True:
+        marker = f"<!-- rookery:question:{revision} -->"
+        questions = [c for c in comments if c["body"].startswith(marker) and writer(repo, c["user"]["login"])]
+        if not questions:
+            return prompt, revision
+        question = questions[-1]
+        answers = [c for c in comments if c["id"] > question["id"] and c["body"].startswith("/rookery answer ")
+                   and writer(repo, c["user"]["login"])]
+        if not answers:
+            return None
+        prompt += "\n\nClarification:\n" + question["body"][len(marker):].strip() + "\n" + answers[-1]["body"]
+        revision = hashlib.sha256((revision + prompt).encode()).hexdigest()
 
 
 def post(repo, number, body):
@@ -68,10 +68,20 @@ def decision(java, source, command, workspace, text):
         subprocess.run([java, "-cp", "target/classes:target/dependency/*", "dev.rookery.Rookery",
                         command, workspace, request, response], cwd=source, check=True, timeout=240)
         raw = response.read_text().strip()
-        fenced = re.fullmatch(r"```(?:json)?\s*(\{.*\})\s*```", raw, re.S)
-        result = json.loads(fenced.group(1) if fenced else raw)
-        if not isinstance(result, dict):
-            raise ValueError("Expected an object from " + command)
+        # ACP may concatenate progress messages with the final answer. Accept a
+        # complete final object, allowing only the documented presentation wrappers after it.
+        result = None
+        for start in re.finditer(r"\{", raw):
+            try:
+                parsed, end = json.JSONDecoder().raw_decode(raw[start.start():])
+            except ValueError:
+                continue
+            suffix = raw[start.start()+end:].strip()
+            if isinstance(parsed, dict) and re.fullmatch(r"(?:```\s*)?(?:</proposed_plan>)?", suffix):
+                result = parsed
+                break
+        if result is None:
+            raise ValueError("Missing final JSON object from " + command)
         keys = set(result)
         if command == "review-commit":
             valid = keys == {"approved", "findings"} and type(result["approved"]) is bool
@@ -122,7 +132,7 @@ def pr_feedback(repo, pr, comments, head):
     return events
 
 
-def maintain(repo, number, source, java, root):
+def maintain(repo, number, source, java, root, ledger):
     pr_path = f"repos/{repo}/pulls/{number}"
     pr = api(pr_path)
     branch = pr["head"]["ref"]
@@ -143,7 +153,8 @@ def maintain(repo, number, source, java, root):
     own = [c["body"] for c in comments if c["user"]["login"] == me]
     evidence = next((c for c in reversed(own) if c.startswith(marker + "\n")), None)
     events = pr_feedback(repo, number, comments, head)
-    if evidence and not events and "\nDecision: approved\n" in evidence:
+    if evidence and not events and evidence.splitlines()[1] == "Decision: approved":
+        merge_gate(repo, number, base, head, revision)
         return
     store = root / "repo.git"
     subprocess.run(["gh", "repo", "clone", repo, store, "--", "--bare"], check=True)
@@ -181,8 +192,12 @@ def maintain(repo, number, source, java, root):
     history = git(workspace, "log", "--format=%B", f"{merge_base}..{head}").splitlines()
     events = [(key, text) for key, text in events if f"Rookery-Event: {key}" not in history]
     if not events:
+        if evidence.splitlines()[1] == "Decision: approved":
+            merge_gate(repo, number, base, head, revision)
         return
-    if history.count("Rookery-Repair: true") >= 3:
+    batch = hashlib.sha256((head + revision + repr(events)).encode()).hexdigest()
+    attempt = int(ledger.call("repair", number, batch))
+    if attempt > 3 or history.count("Rookery-Repair: true") >= 3:
         blocked = f"<!-- rookery:blocked:{head} -->"
         if not any(c.startswith(blocked) for c in own) and current():
             post(repo, number, blocked + "\nRepair limit reached. A maintainer must resolve the remaining findings.")
@@ -208,3 +223,46 @@ def maintain(repo, number, source, java, root):
         raise ValueError("PR or issue changed before repair publication")
     git(edit, "push", "origin", f"{candidate}:refs/heads/{branch}")
     print(f"Verified repaired commit {candidate} on {repo}#{number}", flush=True)
+
+
+def merge_gate(repo, number, base, head, revision):
+    """Use the ordinary GitHub merge path with an expected head and repository opt-in."""
+    # Listing repository variables distinguishes an absent setting from a stale local default.
+    settings = api(f"repos/{repo}/actions/variables?per_page=100")["variables"]
+    if not any(v["name"] == "ROOKERY_AUTO_MERGE" and v["value"] == "true" for v in settings):
+        return
+    pr = api(f"repos/{repo}/pulls/{number}")
+    if pr["state"] != "open" or pr["head"]["sha"] != head or pr["base"]["sha"] != base:
+        return
+    issue = int(pr["head"]["ref"].split("-")[-1])
+    def blocked(reason):
+        marker = f"<!-- rookery:merge:{head}:{reason} -->"
+        if not any(c["body"].startswith(marker) for c in pages(f"repos/{repo}/issues/{number}/comments?per_page=100")):
+            post(repo, number, marker + "\nMerge waiting: " + reason + ".")
+    rights = api(f"repos/{repo}").get("permissions", {})
+    if not rights.get("push"):
+        print(f"Merge blocked for #{number}: repository write permission required", flush=True)
+        return
+    live_grant = clarified(repo, issue, grant(repo, issue))
+    if not live_grant or live_grant[1] != revision:
+        blocked("maintainer authorization required")
+        return
+    view = json.loads(subprocess.check_output(["gh", "pr", "view", str(number), "--repo", repo,
+            "--json", "headRefOid,baseRefOid,reviewDecision,mergeStateStatus,statusCheckRollup,isDraft"], text=True))
+    if view["headRefOid"] != head or view["baseRefOid"] != pr["base"]["sha"]:
+        return
+    if view["reviewDecision"] in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+        blocked("required human review outstanding")
+        return
+    for check in view["statusCheckRollup"]:
+        if check.get("conclusion", check.get("state")) not in ("SUCCESS", "SKIPPED", "NEUTRAL"):
+            blocked("checks pending or unsuccessful")
+            return
+    if view["isDraft"]:
+        subprocess.run(["gh", "pr", "ready", str(number), "--repo", repo], check=True)
+        return  # Re-read GitHub's policy evaluation on the next poll.
+    if view["mergeStateStatus"] != "CLEAN":
+        blocked("GitHub branch policy pending")
+        return
+    subprocess.run(["gh", "pr", "merge", str(number), "--repo", repo, "--merge",
+                    "--match-head-commit", head], check=True)
