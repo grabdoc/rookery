@@ -46,6 +46,16 @@ From a committed Rookery checkout, set `JAVA_HOME` to the JDK in `.java-version`
 
 The command builds the committed engine in a temporary worktree. It edits, verifies, and publishes from separate target worktrees pinned to the same base commit. A passing run opens a draft PR. Repeating the command for the labeled issue prints the existing PR link before starting a build. The command exits after one issue; it does not install a background process.
 
+## Watch a repository on your laptop
+
+```sh
+./rookery watch --repo OWNER/REPO
+```
+
+The foreground watcher builds the engine once, polls every 60 seconds, and processes one eligible issue at a time. Use `--interval SECONDS` to change the wait or Ctrl-C to stop. Polls with no eligible issues make no model calls.
+
+Both local commands checkpoint the issue revision, base commit, branch, implementation attempt count, verified binary patch and PR URL in embedded H2 under `$XDG_STATE_HOME/rookery/OWNER/REPO` (default `~/.local/state/rookery/OWNER/REPO`). Restart the watcher with the same state directory to resume. An interrupted implementation is retried up to three times per issue revision. After verification, recovery reuses the stored patch, checks the published branch against its expected parent and tree, and reconciles an existing PR. Editing the issue or reapplying its label authorizes a new revision. Conflicting remote branches are preserved for maintainer inspection.
+
 ## Work from a labeled issue
 
 Install the [caller workflow](examples/rookery.yml) as `.github/workflows/rookery.yml` in a target repository. Replace each `ROOKERY_COMMIT` with the same full Rookery commit SHA. Give that repository access to a dedicated self-hosted runner labeled `rookery` with the live prerequisites above. Enable **Allow GitHub Actions to create and approve pull requests** in the target repository's Actions settings. The worker opens draft PRs.
